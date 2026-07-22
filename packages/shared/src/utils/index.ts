@@ -17,7 +17,13 @@ export {
   inferAgentSdkContextWindow,
   resolveAgentSdkModelId,
 } from './context-window'
-export { calculateContextUsageRatio } from './context-usage'
+export {
+  PI_COMPACTION_TRIGGER_RATIO,
+  calculateContextUsageRatio,
+  calculatePiCompactionReserveTokens,
+  calculatePiCompactionThresholdTokens,
+  isNearPiCompactionThreshold,
+} from './context-usage'
 export {
   inferMcpTransportType,
   normalizeMcpTransportType,

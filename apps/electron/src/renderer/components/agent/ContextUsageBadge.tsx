@@ -16,10 +16,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { inputToolbarButtonClass } from '@/components/ai-elements/input-toolbar-styles'
 import { cn } from '@/lib/utils'
 import type { ChannelPlanQuotaResult, ChannelPlanQuotaWindow } from '@proma/shared'
+import { isNearPiCompactionThreshold } from '@proma/shared'
 import { fetchChannelPlanQuota } from '@/lib/channel-plan-quota'
 
-/** 压缩阈值比例（SDK 在 ~77.5% 窗口大小时自动压缩） */
-const COMPACT_THRESHOLD_RATIO = 0.775
 /** 显示警告的阈值（压缩阈值的 80%） */
 const WARNING_RATIO = 0.80
 /** Popover hover 关闭延迟（ms），与 AgentThinkingPopover 一致 */
@@ -256,13 +255,8 @@ export function ContextUsageBadge({
   // 从未有过 usage 数据 → 不显示
   if (!displayTokens || displayTokens <= 0) return null
 
-  // 警告阈值：基于压缩阈值（contextWindow × 0.775 × 80%）
-  const compactThreshold = displayWindow
-    ? Math.floor(displayWindow * COMPACT_THRESHOLD_RATIO)
-    : undefined
-  const isWarning = compactThreshold
-    ? displayTokens / compactThreshold >= WARNING_RATIO
-    : false
+  // 警告阈值：基于共享的 Pi 压缩策略（压缩阈值 × 80%）
+  const isWarning = isNearPiCompactionThreshold(displayTokens, displayWindow, WARNING_RATIO)
 
   const ratio = displayWindow ? displayTokens / displayWindow : 0
 

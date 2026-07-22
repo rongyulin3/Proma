@@ -29,3 +29,24 @@ export function calculateContextUsageRatio(
   }
   return usedTokens / contextWindow
 }
+
+export const PI_COMPACTION_TRIGGER_RATIO = 0.775
+
+export function calculatePiCompactionReserveTokens(contextWindow: number | undefined): number | undefined {
+  if (!contextWindow || !Number.isFinite(contextWindow) || contextWindow <= 0) return undefined
+  return Math.ceil(contextWindow * (1 - PI_COMPACTION_TRIGGER_RATIO))
+}
+
+export function calculatePiCompactionThresholdTokens(contextWindow: number | undefined): number | undefined {
+  const reserve = calculatePiCompactionReserveTokens(contextWindow)
+  return reserve === undefined || contextWindow === undefined ? undefined : contextWindow - reserve
+}
+
+export function isNearPiCompactionThreshold(
+  usedTokens: number | undefined,
+  contextWindow: number | undefined,
+  warningRatio = 0.8,
+): boolean {
+  const threshold = calculatePiCompactionThresholdTokens(contextWindow)
+  return Boolean(usedTokens && threshold && usedTokens / threshold >= warningRatio)
+}
