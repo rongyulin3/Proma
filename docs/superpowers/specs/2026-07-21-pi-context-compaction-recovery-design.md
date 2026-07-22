@@ -1,0 +1,109 @@
+# Pi Context Compaction Recovery Design
+
+Date: 2026-07-21
+Status: approved for implementation
+
+## Problem
+
+Proma 0.15.7 can surface a terminal `prompt_too_long` error even though Pi immediately compacts the same session and continues working in the background. In the observed `gpt-5.6-sol` run, the accepted request used 369,878 input-context tokens in a 372,000-token window. Five subsequent tool results added roughly 7,629 tokens, so the next provider request overflowed. Pi recovered after compaction, but Proma had already emitted the failed assistant message and terminal result to the UI.
+
+Proma also tells users that Pi compacts near 77.5% of the model window, while the adapter passes only `compaction: { enabled: true }`. Pi therefore uses its fixed 16,384-token reserve, which triggers near 95.6% for a 372,000-token model.
+
+## Goals
+
+1. Keep Proma's displayed compaction threshold and Pi runtime settings consistent.
+2. Do not expose a recoverable overflow as a terminal UI error.
+3. Continue streaming and persisting messages produced after overflow compaction.
+4. Preserve non-retryable terminal errors and normal native retry behavior.
+5. Avoid duplicate tool execution or replay of the original user prompt.
+
+## Non-goals
+
+- Reimplement Pi's context estimator in Proma.
+- Vendor-patch Pi inside the Proma repository.
+- Replace the currently running `/Applications/Proma.app` during this work.
+- Push branches or create a live GitHub PR without separate authorization.
+
+## Architecture
+
+### Shared compaction policy
+
+Define the target compaction trigger ratio once in `@proma/shared`. Both the Pi adapter and `ContextUsageBadge` consume that value.
+
+For a model context window `W` and trigger ratio `R = 0.775`, Proma passes:
+
+```text
+reserveTokens = ceil(W × (1 - R))
+```
+
+For `gpt-5.6-sol`, this yields a reserve of 83,700 tokens and a trigger near 288,300 tokens. Existing Pi defaults remain responsible for `keepRecentTokens` unless a test proves Proma must override it.
+
+### Recovery-aware terminal gate
+
+Replace the retry-only terminal gate with a small recovery-aware state machine. It tracks a deferred assistant error and deferred terminal result until the Pi session settles.
+
+Event behavior:
+
+- `message_end(error)`: defer the converted assistant error.
+- `agent_end(willRetry=true)`: suppress the error and result because native retry continues.
+- `agent_end(willRetry=false)` with a deferred error: retain the candidate terminal pair until `agent_settled`.
+- `compaction_start`: mark recovery active and keep the candidate terminal pair suppressed.
+- successful `compaction_end` followed by continued output: discard the stale overflow candidate.
+- later successful `agent_end`: emit only the successful result.
+- `agent_settled` with an unresolved candidate: emit the genuine terminal error and result once.
+
+The queue remains open until the existing prompt promise settles. Compaction lifecycle messages continue to map to Proma's `compacting` and `compact_boundary` system messages.
+
+### Upstream Pi boundary
+
+Proma does not own the missing mid-loop preflight. A separate Pi change will compact after a tool batch and before the next provider call. Proma's gate remains necessary for compatibility with old Pi versions and genuine provider-side overflows.
+
+## Data flow
+
+```text
+assistant tool call
+→ tool results appended
+→ Pi pre-next-turn compaction check
+→ compact if above threshold
+→ next provider call uses compacted context
+→ Proma shows compacting / compact boundary
+→ recovered assistant output continues normally
+```
+
+If an overflow still occurs at the provider boundary:
+
+```text
+provider overflow
+→ assistant error deferred
+→ Pi overflow compaction
+→ same transcript continues
+→ stale error/result discarded
+→ recovered output reaches UI
+```
+
+## Error handling
+
+- Non-overflow, non-retryable errors are delayed only until `agent_settled`, then emitted exactly once.
+- Failed or aborted compaction does not hide the terminal error.
+- Native retry remains responsible for transient provider failures.
+- No outer retry may replay the original user prompt or already completed tool calls.
+
+## Tests
+
+BDD-focused tests must cover:
+
+1. shared ratio produces the expected reserve for a 372,000-token window;
+2. UI warning policy and runtime compaction policy use the same shared constant;
+3. native retry suppresses an intermediate error;
+4. overflow → compaction → successful continuation suppresses the stale terminal error/result;
+5. overflow → failed compaction releases the original terminal error/result once;
+6. ordinary non-retryable error is released at settle;
+7. recovered messages remain available after the compact boundary.
+
+## Acceptance criteria
+
+- The reproduced event sequence no longer ends the Proma turn at the first overflow.
+- A successful recovery produces no visible terminal `prompt_too_long` assistant message.
+- Genuine terminal errors remain visible.
+- Focused Bun tests, repository typecheck/check commands, and an independent diff review pass.
+- The PR contains no dependency upgrade, vendor patch, live deployment, or unrelated refactor.
