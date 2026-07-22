@@ -25,7 +25,11 @@ import type {
   SDKUserMessageInput,
   TypedError,
 } from '@proma/shared'
-import { isCodexFastModeSupportedModel, isOpenAIReasoningSupportedModel } from '@proma/shared'
+import {
+  calculatePiCompactionReserveTokens,
+  isCodexFastModeSupportedModel,
+  isOpenAIReasoningSupportedModel,
+} from '@proma/shared'
 import {
   THINKING_SIGNATURE_ERROR_MESSAGE,
   THINKING_SIGNATURE_ERROR_TITLE,
@@ -66,7 +70,7 @@ import {
 } from './pi-message-adapter'
 import { DEFAULT_CONTEXT_WINDOW, buildModel } from './pi-model-registry'
 import { createPartialMessageCoalescer, type PartialMessageCoalescer } from './pi-streaming-control'
-import { createPiRetryTerminalGate, mapPiNativeRetryEvent } from './pi-retry-control'
+import { createPiRecoveryTerminalGate, mapPiNativeRetryEvent } from './pi-retry-control'
 import {
   closePiRequestProxyDispatcher,
   createPiRequestProxyDispatcher,
@@ -1216,6 +1220,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         ? sdk.SessionManager.open(sessionFile, input.piSessionDir, cwd)
         : sdk.SessionManager.create(cwd, input.piSessionDir)
       const { modelRuntime, model } = await buildModel(sdk, input)
+      const reserveTokens = calculatePiCompactionReserveTokens(model.contextWindow ?? DEFAULT_CONTEXT_WINDOW)
       const customTools = [
         ...buildBuiltinToolDefinitions(
           sdk,
@@ -1231,7 +1236,10 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         // 使用 Pi SDK 原生压缩策略：
         // - 手动压缩由 session.compact() 触发；
         // - 自动压缩由 Pi 在上下文接近窗口上限或溢出恢复时触发。
-        compaction: { enabled: true },
+        compaction: {
+          enabled: true,
+          ...(reserveTokens !== undefined ? { reserveTokens } : {}),
+        },
         // Pi 原生 retry 通过 agent.continue() 在同一 transcript 中恢复，能保留已完成的
         // tool_result；不能用外层重投原始 prompt 替代，否则会重复执行副作用工具。
         // 8 次指数退避（1+2+...+128 秒）约 255 秒，维持原 5 分钟恢复预算。
@@ -1333,12 +1341,20 @@ export class PiAgentAdapter implements AgentProviderAdapter {
 
       let activeAssistant: AssistantMessageState = {}
       let lastPartialAssistant: AssistantMessage | undefined
-      // Pi 会在 native retry 前先发出 error assistant，再以 agent_end.willRetry 标记。
-      // 延迟向 orchestrator 透传该 error，避免它先触发外层重试而重放整个 prompt。
-      const retryTerminalGate = createPiRetryTerminalGate<{
+      // Pi 会在 native retry 或溢出压缩恢复前先发出 error assistant/result。
+      // 延迟到 agent_settled，避免向外层暴露可恢复的终态并重放整个 prompt。
+      const recoveryTerminalGate = createPiRecoveryTerminalGate<{
         assistantMessage: AssistantMessage
         sdkMessage: SDKMessage
-      }>()
+      }, SDKMessage>()
+      const emitTerminal = (emission: ReturnType<typeof recoveryTerminalGate.releaseOnAgentSettled>): void => {
+        if (!emission) return
+        if (emission.assistantError) {
+          runtimeGuard.recordMessage(emission.assistantError.assistantMessage)
+          queue.push(emission.assistantError.sdkMessage)
+        }
+        queue.push(emission.result)
+      }
       // message_end 发生在 Pi 落盘前；保留对象身份，待 prompt 完成后从
       // SessionManager entries 精确取得 Pi entry ID，绝不按文本猜测。
       const finalAssistantUuids = new Map<AssistantMessage, string>()
@@ -1384,6 +1400,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             case 'message_end': {
               partialAssistantCoalescer?.flush()
               if (active.interrupting && isAbortedAssistantMessage(event.message)) {
+                recoveryTerminalGate.discard()
                 if (lastPartialAssistant) {
                   const converted = convertPiMessage(lastPartialAssistant, session.sessionId, input.model, {
                     final: true,
@@ -1400,14 +1417,15 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 final: true,
                 ...(isAssistant && { uuid: assistantUuidFor() }),
               })
-              const isRetryableAssistantError = isAssistant && (event.message as AssistantMessage).stopReason === 'error'
-              if (isRetryableAssistantError && converted?.type === 'assistant') {
-                // Native retry 会丢弃该失败 assistant；不应消耗 Proma 的 turn/budget 配额。
-                retryTerminalGate.defer({
+              const isAssistantError = isAssistant && (event.message as AssistantMessage).stopReason === 'error'
+              if (isAssistantError && converted?.type === 'assistant') {
+                // Native retry 或压缩恢复会丢弃该失败 assistant；不应消耗 Proma 的 turn/budget 配额。
+                recoveryTerminalGate.deferAssistantError({
                   assistantMessage: event.message as AssistantMessage,
                   sdkMessage: converted,
                 })
               } else {
+                if (isAssistant) recoveryTerminalGate.markContinuation()
                 runtimeGuard.recordMessage(event.message)
                 if (converted && (converted.type !== 'user' || hasToolResult(converted))) queue.push(converted)
               }
@@ -1419,30 +1437,29 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               break
             }
             case 'agent_end':
-              // 无论是否正被 interrupt，都要消费本轮 deferred error，防止它泄漏进下一轮。
-              const terminalRetryError = retryTerminalGate.settle(event.willRetry)
-              if (active.interrupting && active.pendingInterruptPrompts.length > 0) {
-                break
+              recoveryTerminalGate.settleAgentEnd({
+                willRetry: event.willRetry,
+                result: convertResultMessage(
+                  event.messages,
+                  session.sessionId,
+                  runtimeGuard.getResultOverride(event.messages),
+                ),
+              })
+              if (active.interrupting) recoveryTerminalGate.discard()
+              break
+            case 'agent_settled':
+              if (active.interrupting) {
+                recoveryTerminalGate.discard()
+              } else {
+                emitTerminal(recoveryTerminalGate.releaseOnAgentSettled())
               }
-              if (event.willRetry) {
-                // native retry 会在同一 session 中调用 continue()，不要向上游发送终态。
-                break
-              }
-              if (terminalRetryError) {
-                runtimeGuard.recordMessage(terminalRetryError.assistantMessage)
-                queue.push(terminalRetryError.sdkMessage)
-              }
-              queue.push(convertResultMessage(
-                event.messages,
-                session.sessionId,
-                runtimeGuard.getResultOverride(event.messages),
-              ))
               break
             case 'auto_retry_start':
             case 'auto_retry_end':
               for (const retry of mapPiNativeRetryEvent(event)) input.onRetry?.(retry)
               break
             case 'tool_execution_update':
+              recoveryTerminalGate.markContinuation()
               queue.push({
                 type: 'tool_progress',
                 session_id: session.sessionId,
@@ -1452,6 +1469,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               } as unknown as SDKMessage)
               break
             case 'compaction_start':
+              recoveryTerminalGate.markCompactionStart()
               // 压缩开始（手动 /compact 或自动阈值/溢出触发）：发前端已识别的 compacting system 消息，
               // 展示「正在压缩上下文...」分隔符。此前迁移遗漏了该事件，导致自动压缩与手动压缩都无 UI。
               queue.push({
@@ -1460,10 +1478,12 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 session_id: session.sessionId,
               } as unknown as SDKMessage)
               break
-            case 'compaction_end':
+            case 'compaction_end': {
+              const succeeded = !event.aborted && Boolean(event.result)
+              recoveryTerminalGate.markCompactionEnd(succeeded)
               // 压缩结束：成功则发 compact_boundary 分界线（前端持久化显示「上下文已压缩」），
               // 失败/中止则不发分界线（compacting 指示器会在本轮 result 到达时随 isCompacting 翻 false 消失）。
-              if (!event.aborted && event.result) {
+              if (succeeded && event.result) {
                 queue.push({
                   type: 'system',
                   subtype: 'compact_boundary',
@@ -1472,6 +1492,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 } as unknown as SDKMessage)
               }
               break
+            }
           }
         } catch (error) {
           queue.fail(error)

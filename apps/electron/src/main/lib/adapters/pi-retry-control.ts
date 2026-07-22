@@ -10,27 +10,65 @@ type PiNativeRetryEvent =
   | { type: 'auto_retry_start'; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
   | { type: 'auto_retry_end'; success: boolean; attempt: number; finalError?: string }
 
+export interface PiTerminalEmission<TAssistantMessage, TSdkMessage> {
+  assistantError?: TAssistantMessage
+  result: TSdkMessage
+}
+
 /**
- * Pi native retry 的终态事件门控。
+ * Pi native retry 与溢出压缩恢复共用的终态门控。
  *
- * Pi 在判定可重试时会先结束一次失败的 agent loop，再在同一 transcript 上 continue。
- * 在确认 `willRetry` 前，调用方不能把 error 或 result 当作最终状态交给外层编排器。
+ * 所有 result 都保留到 agent_settled；若 Pi 在同一 transcript 上继续，
+ * 则丢弃旧失败，只在最终 settlement 透传恢复后的终态。
  */
-export function createPiRetryTerminalGate<T>(): {
-  defer: (error: T) => void
-  settle: (willRetry: boolean) => T | undefined
+export function createPiRecoveryTerminalGate<TAssistantMessage, TSdkMessage>(): {
+  deferAssistantError: (error: TAssistantMessage) => void
+  settleAgentEnd: (input: { willRetry: boolean; result: TSdkMessage }) => void
+  markCompactionStart: () => void
+  markCompactionEnd: (succeeded: boolean) => void
+  markContinuation: () => void
+  releaseOnAgentSettled: () => PiTerminalEmission<TAssistantMessage, TSdkMessage> | undefined
+  discard: () => void
 } {
-  let pendingError: T | undefined
+  let deferredAssistantError: TAssistantMessage | undefined
+  let candidate: PiTerminalEmission<TAssistantMessage, TSdkMessage> | undefined
+  let compactionSucceeded = false
+
+  const discard = (): void => {
+    deferredAssistantError = undefined
+    candidate = undefined
+    compactionSucceeded = false
+  }
 
   return {
-    defer(error) {
-      pendingError = error
+    deferAssistantError(error) {
+      deferredAssistantError = error
     },
-    settle(willRetry) {
-      const terminalError = willRetry ? undefined : pendingError
-      pendingError = undefined
-      return terminalError
+    settleAgentEnd({ willRetry, result }) {
+      if (willRetry) {
+        discard()
+        return
+      }
+      candidate = deferredAssistantError === undefined
+        ? { result }
+        : { assistantError: deferredAssistantError, result }
+      deferredAssistantError = undefined
     },
+    markCompactionStart() {
+      compactionSucceeded = false
+    },
+    markCompactionEnd(succeeded) {
+      compactionSucceeded = succeeded
+    },
+    markContinuation() {
+      if (compactionSucceeded) discard()
+    },
+    releaseOnAgentSettled() {
+      const emission = candidate
+      discard()
+      return emission
+    },
+    discard,
   }
 }
 
