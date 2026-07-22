@@ -18,12 +18,12 @@ export interface PiTerminalEmission<TAssistantMessage, TSdkMessage> {
 /**
  * Pi native retry 与溢出压缩恢复共用的终态门控。
  *
- * 失败 assistant/result 会保留到 agent_settled；若 Pi 在同一 transcript 上继续，
- * 则丢弃旧失败，只透传恢复后的终态。
+ * 所有 result 都保留到 agent_settled；若 Pi 在同一 transcript 上继续，
+ * 则丢弃旧失败，只在最终 settlement 透传恢复后的终态。
  */
 export function createPiRecoveryTerminalGate<TAssistantMessage, TSdkMessage>(): {
   deferAssistantError: (error: TAssistantMessage) => void
-  settleAgentEnd: (input: { willRetry: boolean; result: TSdkMessage }) => PiTerminalEmission<TAssistantMessage, TSdkMessage> | undefined
+  settleAgentEnd: (input: { willRetry: boolean; result: TSdkMessage }) => void
   markCompactionStart: () => void
   markCompactionEnd: (succeeded: boolean) => void
   markContinuation: () => void
@@ -47,15 +47,12 @@ export function createPiRecoveryTerminalGate<TAssistantMessage, TSdkMessage>(): 
     settleAgentEnd({ willRetry, result }) {
       if (willRetry) {
         discard()
-        return undefined
+        return
       }
-      if (deferredAssistantError !== undefined) {
-        candidate = { assistantError: deferredAssistantError, result }
-        deferredAssistantError = undefined
-        return undefined
-      }
-      discard()
-      return { result }
+      candidate = deferredAssistantError === undefined
+        ? { result }
+        : { assistantError: deferredAssistantError, result }
+      deferredAssistantError = undefined
     },
     markCompactionStart() {
       compactionSucceeded = false

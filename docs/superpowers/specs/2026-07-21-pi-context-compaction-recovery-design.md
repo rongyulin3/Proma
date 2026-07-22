@@ -46,13 +46,13 @@ Event behavior:
 
 - `message_end(error)`: defer the converted assistant error.
 - `agent_end(willRetry=true)`: suppress the error and result because native retry continues.
-- `agent_end(willRetry=false)` with a deferred error: retain the candidate terminal pair until `agent_settled`.
+- every `agent_end(willRetry=false)`: capture its converted result but do not emit it yet, because Pi may still compact or continue before session settlement.
 - `compaction_start`: mark recovery active and keep the candidate terminal pair suppressed.
 - successful `compaction_end` followed by continued output: discard the stale overflow candidate.
-- later successful `agent_end`: emit only the successful result.
-- `agent_settled` with an unresolved candidate: emit the genuine terminal error and result once.
+- later successful `agent_end`: replace the stale candidate with the successful result, still held until settlement.
+- `agent_settled`: if interrupting, discard all terminal state; otherwise emit the final captured error/result exactly once.
 
-The queue remains open until the existing prompt promise settles. Compaction lifecycle messages continue to map to Proma's `compacting` and `compact_boundary` system messages.
+`agent_settled` is the only session-level terminal emission boundary. The queue remains open until the existing prompt promise settles. Compaction lifecycle messages continue to map to Proma's `compacting` and `compact_boundary` system messages. Pi runtime is excluded from Proma's outer prompt-too-long replay path, so a failed Pi recovery surfaces once instead of reopening the original prompt and risking repeated tool side effects.
 
 ### Upstream Pi boundary
 
@@ -83,10 +83,12 @@ provider overflow
 
 ## Error handling
 
+- Success and failure results are delayed until `agent_settled`, preventing a per-run `agent_end` from terminating the UI while Pi still performs post-run compaction or continuation.
 - Non-overflow, non-retryable errors are delayed only until `agent_settled`, then emitted exactly once.
 - Failed or aborted compaction does not hide the terminal error.
 - Native retry remains responsible for transient provider failures.
-- No outer retry may replay the original user prompt or already completed tool calls.
+- Pi is excluded from Proma's outer prompt-too-long recovery; no outer retry may replay the original user prompt or already completed tool calls.
+- An interrupt at any point before `agent_settled` discards deferred terminal state.
 
 ## Tests
 
@@ -95,10 +97,13 @@ BDD-focused tests must cover:
 1. shared ratio produces the expected reserve for a 372,000-token window;
 2. UI warning policy and runtime compaction policy use the same shared constant;
 3. native retry suppresses an intermediate error;
-4. overflow → compaction → successful continuation suppresses the stale terminal error/result;
-5. overflow → failed compaction releases the original terminal error/result once;
-6. ordinary non-retryable error is released at settle;
-7. recovered messages remain available after the compact boundary.
+4. a normal successful `agent_end` is withheld until `agent_settled` and emitted once;
+5. overflow → compaction → successful continuation suppresses the stale terminal error/result and emits only the final successful result at settle;
+6. overflow → failed compaction releases the original terminal error/result once;
+7. ordinary non-retryable error is released at settle;
+8. interrupt after `agent_end` but before `agent_settled` emits nothing;
+9. Pi prompt-too-long errors cannot enter Proma's outer prompt replay;
+10. recovered messages remain available after the compact boundary.
 
 ## Acceptance criteria
 

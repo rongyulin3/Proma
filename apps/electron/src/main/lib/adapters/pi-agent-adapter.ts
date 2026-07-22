@@ -1436,8 +1436,8 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               }
               break
             }
-            case 'agent_end': {
-              const terminalEmission = recoveryTerminalGate.settleAgentEnd({
+            case 'agent_end':
+              recoveryTerminalGate.settleAgentEnd({
                 willRetry: event.willRetry,
                 result: convertResultMessage(
                   event.messages,
@@ -1445,19 +1445,14 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                   runtimeGuard.getResultOverride(event.messages),
                 ),
               })
-              if (active.interrupting && active.pendingInterruptPrompts.length > 0) {
-                recoveryTerminalGate.discard()
-                break
-              }
-              if (event.willRetry) {
-                // native retry 会在同一 session 中调用 continue()，不要向上游发送终态。
-                break
-              }
-              emitTerminal(terminalEmission)
+              if (active.interrupting) recoveryTerminalGate.discard()
               break
-            }
             case 'agent_settled':
-              emitTerminal(recoveryTerminalGate.releaseOnAgentSettled())
+              if (active.interrupting) {
+                recoveryTerminalGate.discard()
+              } else {
+                emitTerminal(recoveryTerminalGate.releaseOnAgentSettled())
+              }
               break
             case 'auto_retry_start':
             case 'auto_retry_end':

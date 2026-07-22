@@ -2,18 +2,25 @@ import { describe, expect, test } from 'bun:test'
 import { createPiRecoveryTerminalGate, mapPiNativeRetryEvent } from './pi-retry-control'
 
 describe('Pi recovery terminal gate', () => {
-  test('suppresses a stale error when native retry later succeeds', () => {
+  test('withholds a normal success until agent_settled and emits it once', () => {
+    const gate = createPiRecoveryTerminalGate<string, string>()
+
+    expect(gate.settleAgentEnd({ willRetry: false, result: 'success result' })).toBeUndefined()
+    expect(gate.releaseOnAgentSettled()).toEqual({ result: 'success result' })
+    expect(gate.releaseOnAgentSettled()).toBeUndefined()
+  })
+
+  test('suppresses a stale retry error and emits the recovered success once at agent_settled', () => {
     const gate = createPiRecoveryTerminalGate<string, string>()
     gate.deferAssistantError('temporary 529')
 
     expect(gate.settleAgentEnd({ willRetry: true, result: 'failed retry result' })).toBeUndefined()
-    expect(gate.settleAgentEnd({ willRetry: false, result: 'recovered result' })).toEqual({
-      result: 'recovered result',
-    })
+    expect(gate.settleAgentEnd({ willRetry: false, result: 'recovered result' })).toBeUndefined()
+    expect(gate.releaseOnAgentSettled()).toEqual({ result: 'recovered result' })
     expect(gate.releaseOnAgentSettled()).toBeUndefined()
   })
 
-  test('suppresses an overflow after successful compaction and continuation', () => {
+  test('suppresses an overflow and emits only the recovered success once at agent_settled', () => {
     const gate = createPiRecoveryTerminalGate<string, string>()
     gate.deferAssistantError('prompt too long')
 
@@ -21,9 +28,8 @@ describe('Pi recovery terminal gate', () => {
     gate.markCompactionStart()
     gate.markCompactionEnd(true)
     gate.markContinuation()
-    expect(gate.settleAgentEnd({ willRetry: false, result: 'recovered result' })).toEqual({
-      result: 'recovered result',
-    })
+    expect(gate.settleAgentEnd({ willRetry: false, result: 'recovered result' })).toBeUndefined()
+    expect(gate.releaseOnAgentSettled()).toEqual({ result: 'recovered result' })
     expect(gate.releaseOnAgentSettled()).toBeUndefined()
   })
 
@@ -53,10 +59,11 @@ describe('Pi recovery terminal gate', () => {
     expect(gate.releaseOnAgentSettled()).toBeUndefined()
   })
 
-  test('emits nothing after an interrupt discards deferred terminal state', () => {
+  test('emits nothing when interrupt discards a captured terminal candidate before agent_settled', () => {
     const gate = createPiRecoveryTerminalGate<string, string>()
     gate.deferAssistantError('cancelled error')
 
+    expect(gate.settleAgentEnd({ willRetry: false, result: 'cancelled result' })).toBeUndefined()
     gate.discard()
     expect(gate.releaseOnAgentSettled()).toBeUndefined()
   })
