@@ -28,7 +28,7 @@ Proma also tells users that Pi compacts near 77.5% of the model window, while th
 
 ### Shared compaction policy
 
-Define the target compaction trigger ratio once in `@proma/shared`. Both the Pi adapter and `ContextUsageBadge` consume that value.
+Define the target compaction trigger ratio once in `@proma/shared`. The Pi adapter and Pi sessions in `ContextUsageBadge` consume that value; Claude sessions retain the legacy UI warning policy (`0.775 × 80%`) unchanged.
 
 For an active model input window `W` and Codex-recommended trigger ratio `R = 0.90`, Proma passes:
 
@@ -95,7 +95,7 @@ provider overflow
 BDD-focused tests must cover:
 
 1. shared ratio produces the expected reserve for a 372,000-token window;
-2. UI warning policy and runtime compaction policy use the same shared constant;
+2. Pi UI warning policy and runtime compaction policy use the same shared constant, while Claude UI keeps its legacy warning boundary;
 3. native retry suppresses an intermediate error;
 4. a normal successful `agent_end` is withheld until `agent_settled` and emitted once;
 5. overflow → compaction → successful continuation suppresses the stale terminal error/result and emits only the final successful result at settle;

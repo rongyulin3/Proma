@@ -2658,6 +2658,7 @@ export function AgentView({ sessionId }: { sessionId: string }): React.ReactElem
       key: 'context-usage',
       node: (
         <ContextUsageBadge
+          agentRuntime={sessionAgentRuntime}
           inputTokens={contextStatus.inputTokens}
           outputTokens={contextStatus.outputTokens}
           cacheReadTokens={contextStatus.cacheReadTokens}

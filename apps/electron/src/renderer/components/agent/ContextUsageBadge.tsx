@@ -5,7 +5,7 @@
  * - 内部为 16px 圆环，按 displayTokens / displayWindow 比例渲染
  * - hover / click 弹出 Popover，内含 token 明细 + 手动压缩按钮
  * - 压缩中时按钮位置显示 Loader2 旋转图标
- * - 占用接近共享 Pi 压缩阈值 × 80% 时圆环变琥珀色
+ * - 占用接近当前 Agent runtime 的压缩阈值 × 80% 时圆环变琥珀色
  * - 无数据时不显示
  */
 
@@ -15,17 +15,16 @@ import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { inputToolbarButtonClass } from '@/components/ai-elements/input-toolbar-styles'
 import { cn } from '@/lib/utils'
-import type { ChannelPlanQuotaResult, ChannelPlanQuotaWindow } from '@proma/shared'
-import { isNearPiCompactionThreshold } from '@proma/shared'
+import type { AgentRuntime, ChannelPlanQuotaResult, ChannelPlanQuotaWindow } from '@proma/shared'
 import { fetchChannelPlanQuota } from '@/lib/channel-plan-quota'
+import { isContextUsageWarning } from '@/lib/context-usage-warning'
 
-/** 显示警告的阈值（压缩阈值的 80%） */
-const WARNING_RATIO = 0.80
 /** Popover hover 关闭延迟（ms），与 AgentThinkingPopover 一致 */
 const HOVER_CLOSE_DELAY = 150
 const UNSUPPORTED_PLAN_QUOTA_MESSAGE = '当前渠道不支持订阅 Plan 额度查询'
 
 interface ContextUsageBadgeProps {
+  agentRuntime: AgentRuntime
   inputTokens?: number
   outputTokens?: number
   cacheReadTokens?: number
@@ -158,6 +157,7 @@ function PlanQuotaRow({ quotaWindow }: { quotaWindow: ChannelPlanQuotaWindow }):
 }
 
 export function ContextUsageBadge({
+  agentRuntime,
   inputTokens,
   outputTokens,
   cacheReadTokens,
@@ -255,8 +255,8 @@ export function ContextUsageBadge({
   // 从未有过 usage 数据 → 不显示
   if (!displayTokens || displayTokens <= 0) return null
 
-  // 警告阈值：基于共享的 Pi 压缩策略（压缩阈值 × 80%）
-  const isWarning = isNearPiCompactionThreshold(displayTokens, displayWindow, WARNING_RATIO)
+  // 警告阈值按 runtime 选择：Pi 跟随共享策略，Claude 保持 legacy UI 行为。
+  const isWarning = isContextUsageWarning(agentRuntime, displayTokens, displayWindow)
 
   const ratio = displayWindow ? displayTokens / displayWindow : 0
 
