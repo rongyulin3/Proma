@@ -5,7 +5,7 @@
  * - 内部为 16px 圆环，按 displayTokens / displayWindow 比例渲染
  * - hover / click 弹出 Popover，内含 token 明细 + 手动压缩按钮
  * - 压缩中时按钮位置显示 Loader2 旋转图标
- * - 占用接近压缩阈值（窗口 × 0.775 × 80%）时圆环变琥珀色
+ * - 占用接近共享 Pi 压缩阈值 × 80% 时圆环变琥珀色
  * - 无数据时不显示
  */
 
