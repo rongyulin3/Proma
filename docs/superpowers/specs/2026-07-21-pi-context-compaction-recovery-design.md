@@ -7,7 +7,7 @@ Status: approved for implementation
 
 Proma 0.15.7 can surface a terminal `prompt_too_long` error even though Pi immediately compacts the same session and continues working in the background. In the observed `gpt-5.6-sol` run, the accepted request used 369,878 input-context tokens in a 372,000-token window. Five subsequent tool results added roughly 7,629 tokens, so the next provider request overflowed. Pi recovered after compaction, but Proma had already emitted the failed assistant message and terminal result to the UI.
 
-Proma also tells users that Pi compacts near 77.5% of the model window, while the adapter passes only `compaction: { enabled: true }`. Pi therefore uses its fixed 16,384-token reserve, which triggers near 95.6% for a 372,000-token model.
+Proma also tells users that Pi compacts near 77.5% of the model window, while the adapter passes only `compaction: { enabled: true }`. Neither matches Codex's recommended default auto-compaction threshold of 90% of the active input window: Pi's fixed 16,384-token reserve triggers near 95.6% for a 372,000-token model, while the UI's historical 77.5% value compacts unnecessarily early.
 
 ## Goals
 
@@ -30,13 +30,13 @@ Proma also tells users that Pi compacts near 77.5% of the model window, while th
 
 Define the target compaction trigger ratio once in `@proma/shared`. Both the Pi adapter and `ContextUsageBadge` consume that value.
 
-For a model context window `W` and trigger ratio `R = 0.775`, Proma passes:
+For an active model input window `W` and Codex-recommended trigger ratio `R = 0.90`, Proma passes:
 
 ```text
 reserveTokens = ceil(W × (1 - R))
 ```
 
-For `gpt-5.6-sol`, this yields a reserve of 83,700 tokens and a trigger near 288,300 tokens. Existing Pi defaults remain responsible for `keepRecentTokens` unless a test proves Proma must override it.
+For the observed `gpt-5.6-sol` Codex OAuth profile (`W = 372,000`), this yields a reserve of 37,200 tokens and a trigger at 334,800 tokens. If the active profile reports a different input window, the same 90% rule applies to that resolved window. Existing Pi defaults remain responsible for `keepRecentTokens` unless a test proves Proma must override it. This percentage is an early-warning policy, not the overflow guarantee; Pi's mid-loop provider-call preflight remains responsible for compacting after actual tool results are appended.
 
 ### Recovery-aware terminal gate
 

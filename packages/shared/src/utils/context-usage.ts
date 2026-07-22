@@ -30,7 +30,7 @@ export function calculateContextUsageRatio(
   return usedTokens / contextWindow
 }
 
-export const PI_COMPACTION_TRIGGER_RATIO = 0.775
+export const PI_COMPACTION_TRIGGER_RATIO = 0.9
 
 export function calculatePiCompactionReserveTokens(contextWindow: number | undefined): number | undefined {
   if (!contextWindow || !Number.isFinite(contextWindow) || contextWindow <= 0) return undefined
