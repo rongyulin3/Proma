@@ -55,7 +55,9 @@ import {
   type AgentRuntimeGuard,
 } from '../agent-runtime-guards'
 import { createPromaAgentsFilesOverride } from './pi-resource-loader-overrides'
-import { createCodexRequestSettingsExtension, withCodexFastModeServiceTier } from './pi-codex-request-settings'
+import { withCodexFastModeServiceTier } from './pi-codex-request-settings'
+import { waitForGoalCommandTurn } from './pi-command-lifecycle'
+import { buildPiExtensionFactories } from './pi-extension-factories'
 import { mergeRuntimeEnv, type AgentRuntimeEnv } from '../agent-runtime-env'
 import {
   convertPiMessage,
@@ -1355,13 +1357,12 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         additionalSkillPaths: input.additionalSkillPaths ?? [],
         skillsOverride: createPromaSkillsOverride(input.additionalSkillPaths),
         agentsFilesOverride: createPromaAgentsFilesOverride(),
-        ...((input.provider === 'openai-codex' || input.provider === 'openai-responses')
-          && model.reasoning
-          && isOpenAIReasoningSupportedModel(input.model) && {
-            extensionFactories: [createCodexRequestSettingsExtension({
-            fastMode: input.codexFastMode,
-            thinkingLevel: input.openAIThinkingLevel,
-          })],
+        extensionFactories: buildPiExtensionFactories({
+          provider: input.provider,
+          modelReasoning: model.reasoning,
+          modelId: input.model,
+          codexFastMode: input.codexFastMode,
+          openAIThinkingLevel: input.openAIThinkingLevel,
         }),
         systemPromptOverride: () => input.systemPrompt,
       })
@@ -1690,6 +1691,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               }
               currentInterrupt?.resolveAccepted()
               await session.prompt(prompt, { source: 'rpc' })
+              await waitForGoalCommandTurn(session, prompt)
               persistPiEntryBindings()
               if (compactContextRequested) {
                 await compactCurrentSessionAfterTurn(session, (message) => queue.push(message))
